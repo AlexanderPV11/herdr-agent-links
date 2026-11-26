@@ -13,6 +13,7 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 ## Qué hace
 
 - Muestra tus agentes abiertos en un diagrama. Clic en uno y luego en otro: quedan enlazados.
+- **Arrastra los agentes** para ordenarlos; las posiciones se recuerdan y **Reordenar** las restablece.
 - Cada enlace puede ir en ambos sentidos o en uno solo (la flecha apunta al consultado).
 - A cada agente le pones un **nombre** y **de qué se encarga**.
 - Cada agente se entera solo de sus enlaces mediante un hook de Claude Code.
@@ -25,6 +26,7 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 | `mods/agent-links/main.js` | La ventana con el diagrama |
 | `mods/agent-links/link.cjs` | El hook y los comandos `consultar`, `responder` y `ver` |
 | `test/test-links.js` | Pruebas del script, sin enviar nada: `node test/test-links.js` |
+| `test/test-drag.js` | Pruebas del arrastre con eventos simulados: `node test/test-drag.js` |
 | `extras/links.svg` | Icono para un botón opcional |
 
 ## Requisitos
@@ -87,7 +89,7 @@ div()
 
 1. Abre la ventana con `Alt+A`.
 2. Selecciona un agente, escribe su nombre y función, y pulsa **Guardar**.
-3. Haz clic en otro agente para enlazarlos.
+3. Haz clic en otro agente para enlazarlos. Arrastrar solo los mueve.
 4. Habla con tus agentes como siempre, por ejemplo: *"consulta a auth qué devuelve el login"*.
 
 El aviso de enlaces le llega a cada agente al iniciar o reanudar su sesión, tras `/clear` o una compactación, y en tu siguiente mensaje si algo cambió.

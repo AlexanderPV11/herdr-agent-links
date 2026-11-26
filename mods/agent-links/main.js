@@ -6,6 +6,13 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { agents, appHome, readTextFile, writeTextFile, theme, settings, props, closeOverlay } from "herdr";
 
 const W = 660, H = 540, NW = 176, NH = 56, HOUR = 3600e3;
+// Where nodes were dragged to, { <terminal>: { x, y } }, each a node's center. DRAG_MIN:
+// the pointer travel that turns a click into a drag.
+const POSITIONS = "positions", DRAG_MIN = 4;
+const inside = (x, y) => ({
+  x: Math.max(NW / 2 + 4, Math.min(W - NW / 2 - 4, x)),
+  y: Math.max(NH / 2 + 4, Math.min(H - NH / 2 - 4, y)),
+});
 const STATUS = { working: "trabajando", blocked: "te espera", done: "terminado", idle: "libre" };
 
 const configFile = () => `${appHome()}/data/agent-links.json`;
@@ -20,7 +27,8 @@ const local = () => agents().filter((a) => a.app === "claude-code" && !a.address
 export default class AgentLinks extends View {
   init(_props, cx) {
     this.config = empty(); this.raw = null; this.log = []; this.sel = null; this.note = ""; this.ready = false;
-    this.saving = false;
+    this.saving = false; this.drag = null;
+    try { this.moved = JSON.parse(localStorage.getItem(POSITIONS)) ?? {}; } catch { this.moved = {}; }
     this.nameInput = InputState.new({ placeholder: "nombre corto, p. ej. backend" });
     this.roleInput = InputState.new({ placeholder: "p. ej. la API de autenticación" });
     this.nameInput.on("submit", (_e, cx) => this.saveDetails(cx));
@@ -93,6 +101,43 @@ export default class AgentLinks extends View {
     cx.notify();
   }
 
+  press(address, origin, e, cx) {
+    cx.stop_propagation();
+    this.drag = { address, origin, start: { x: e.position.x, y: e.position.y }, moving: false };
+  }
+
+  dragTo(e, cx) {
+    const d = this.drag;
+    if (!d) return;
+    // Released where no release was reported (outside the window): drop it here.
+    if (e.pressed_button !== "left") return this.release(cx);
+    const z = settings().zoom ?? 1, dx = (e.position.x - d.start.x) / z, dy = (e.position.y - d.start.y) / z;
+    if (!d.moving && Math.hypot(dx, dy) < DRAG_MIN) return;
+    d.moving = true;
+    this.moved[d.address] = inside(d.origin.x + dx, d.origin.y + dy);
+    cx.notify();
+  }
+
+  // The end of a press on a node: a drag keeps the new place, anything else was a click.
+  release(cx) {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    if (!d.moving) return this.pick(d.address, cx);
+    this.store();
+    cx.notify();
+  }
+
+  store() {
+    try { localStorage.setItem(POSITIONS, JSON.stringify(this.moved)); } catch {}
+  }
+
+  arrange(cx) {
+    this.moved = {}; this.drag = null;
+    this.store();
+    cx.notify();
+  }
+
   // First click picks an agent, a click on another one links them.
   pick(address, cx) {
     if (!this.sel) return this.select(address, cx);
@@ -128,7 +173,9 @@ export default class AgentLinks extends View {
     const out = {}, n = list.length;
     list.forEach((a, i) => {
       const angle = (n === 2 ? Math.PI : -Math.PI / 2) + (i * 2 * Math.PI) / n;
-      out[a.address] = n === 1 ? { x: W / 2, y: H / 2 } : { x: W / 2 + 230 * Math.cos(angle), y: H / 2 + 215 * Math.sin(angle) };
+      const own = this.moved[a.address];
+      out[a.address] = own ? inside(own.x, own.y)
+        : n === 1 ? { x: W / 2, y: H / 2 } : { x: W / 2 + 230 * Math.cos(angle), y: H / 2 + 215 * Math.sin(angle) };
     });
     return out;
   }
@@ -167,22 +214,29 @@ export default class AgentLinks extends View {
       : list.length === 1 ? "Abre otro agente para poder enlazarlos"
       : !this.sel ? "Haz clic en un agente para empezar"
       : `Clic en otro agente para enlazarlo con ${names[this.sel]} · clic de nuevo para soltar`;
-    return div().relative().flex_none().w(W).h(H).rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+    // The dragged node is drawn last, over the others.
+    const front = (a) => Number(this.drag?.address === a.address);
+    return div().id("al-canvas").relative().flex_none().w(W).h(H).rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+      .on_window_mouse_move((e, cx) => this.dragTo(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.release(cx))
       .children(this.edges(t, at))
-      .children(list.map((a) => {
+      .children([...list].sort((a, b) => front(a) - front(b)).map((a) => {
         const p = at[a.address], chosen = this.sel === a.address;
         const linked = this.sel && !chosen && this.linkOf(this.sel, a.address);
         return v_flex().id(`al-node-${a.address}`).absolute().left(Math.round(p.x - NW / 2)).top(Math.round(p.y - NH / 2)).w(NW).h(NH)
           .px(10).justify_center().gap(3).rounded(9).bg(t.popover).border_1()
           .border_color(chosen || linked ? t.accent : t.border).when(chosen, (el) => el.border_2().bg(t.selected))
           .cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.pick(a.address, cx))
+          .on_mouse_down("left", (e, cx) => this.press(a.address, p, e, cx))
           .child(h_flex().gap(7).items_center()
             .child(div().size(8).flex_none().rounded(4).bg(t[a.status] ?? t.dim))
             .child(div().flex_1().min_w(0).truncate().font_semibold().child(names[a.address])))
           .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${a.space_name} · ${STATUS[a.status] ?? a.status}`));
       }))
-      .child(div().absolute().left(10).top(8).text_size(11).text_color(t.dim).child(hint));
+      .child(div().absolute().left(10).top(8).text_size(11).text_color(t.dim).child(hint))
+      .child(div().absolute().left(10).top(H - 28).text_size(11).text_color(t.dim).child("Arrastra los agentes para ordenarlos"))
+      .when(list.some((a) => this.moved[a.address]), (el) => el.child(div().absolute().left(W - 106).top(H - 38)
+        .child(this.button(t, "al-arrange", "Reordenar", (cx) => this.arrange(cx)))));
   }
 
   used(x, y) {
