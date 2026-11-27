@@ -1,0 +1,135 @@
+// node test/test-canvas.js
+// Loads the mod's main.js with stand-in Herdr modules and replays pointer and wheel events on it.
+const fs = require("fs"), path_ = require("path"), assert = require("assert");
+const src = fs.readFileSync(path_.join(__dirname, "..", "mods", "agent-links", "main.js"), "utf8").replace(/^import .*$/gm, "").replace("export default class", "return class");
+const handlers = {};
+function element() {
+  const own = {};
+  const el = new Proxy(own, {
+    get: (_t, k) => (...a) => {
+      if (k === "id") own.id = a[0];
+      if (k === "when") { if (a[0]) a[1](el); return el; }
+      if (String(k).startsWith("on_")) (handlers[own.id] ??= {})[k] = a[a.length - 1];
+      return el;
+    },
+  });
+  return el;
+}
+const store = {};
+const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+let zoom = 1;
+let open = ["t1", "t2", "t3"];
+const agents = () => open.map((a) => ({ address: a, app: "claude-code", space_name: a, status: "idle" }));
+const path = new Proxy({}, { get: () => () => path });
+const input = () => ({ on() {}, set_value() {}, value: () => "" });
+const stubs = {
+  View: class {}, div: element, PathBuilder: { stroke: () => path, fill: () => path }, v_flex: element, h_flex: element,
+  Input: { new: element }, InputState: { new: input }, agents, appHome: () => "/x", readTextFile: async () => null,
+  writeTextFile: async () => null, theme: () => ({ border: "#112233" }), settings: () => ({ zoom }), props: () => ({}), closeOverlay: () => {},
+  localStorage, window: { paint_path: element },
+};
+const Mod = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
+const cx = { notify() {}, stop_propagation() {}, spawn() {}, timer: { every() {} } };
+let view = new Mod();
+view.init({}, cx);
+const draw = () => view.render(cx);
+const canvas = () => handlers["al-canvas"];
+const down = (a, e) => handlers[`al-node-${a}`].on_mouse_down(e, cx);
+const move = (e) => canvas().on_window_mouse_move(e, cx);
+const up = (e) => canvas().on_window_mouse_up(e, cx);
+const at = (x, y, button = "left") => ({ position: { x, y }, pressed_button: button });
+const place = (a) => view.positions(agents())[a];
+const camera = () => view.camera(view.at);
+const screen = (a) => { const v = camera(), p = place(a); return { x: p.x * v.k + v.x, y: p.y * v.k + v.y }; };
+const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} != ${b}`);
+let n = 0;
+const test = (name, fn) => { fn(); n++; console.log("ok -", name); };
+
+draw();
+test("al abrir, todos los agentes caben en el lienzo y se adapta al tamaño", () => {
+  for (const size of [{ width: 1400, height: 800 }, { width: 500, height: 400 }]) {
+    canvas().on_size_change(size, cx); draw();
+    const k = camera().k;
+    for (const a of open) {
+      const p = screen(a);
+      assert.ok(p.x - 88 * k >= 0 && p.x + 88 * k <= size.width && p.y - 28 * k >= 0 && p.y + 28 * k <= size.height, `${a} fuera`);
+    }
+  }
+  assert.strictEqual(view.view, null);
+});
+canvas().on_size_change({ width: 1000, height: 700 }, cx); draw();
+
+test("un clic con un pequeño temblor selecciona sin mover ni fijar la vista", () => {
+  down("t1", at(100, 100)); move(at(102, 101)); up(at(102, 101));
+  assert.strictEqual(view.sel, "t1");
+  assert.strictEqual(store.positions, undefined);
+  assert.strictEqual(view.view, null);
+});
+test("clic en el fondo suelta la selección", () => {
+  canvas().on_mouse_down(at(5, 5), cx); up(at(5, 5));
+  assert.strictEqual(view.sel, null);
+});
+test("la rueda acerca y aleja sin mover lo que está bajo el puntero", () => {
+  const point = { x: 300, y: 200 };
+  const under = () => { const v = camera(); return [(point.x - v.x) / v.k, (point.y - v.y) / v.k]; };
+  const before = camera().k, world = under();
+  canvas().on_scroll_wheel({ delta: { x: 0, y: 60 }, local_position: point }, cx);
+  assert.ok(camera().k > before);
+  near(under()[0], world[0], "x"); near(under()[1], world[1], "y");
+  canvas().on_scroll_wheel({ delta: { x: 0, y: -60 }, local_position: point }, cx);
+  near(camera().k, before, "k");
+  assert.ok(JSON.parse(store.view).k);
+});
+test("el zoom tiene límites y los botones funcionan", () => {
+  for (let i = 0; i < 40; i++) handlers["al-zoom-in"].on_click(null, cx);
+  assert.strictEqual(camera().k, 2.5);
+  for (let i = 0; i < 40; i++) handlers["al-zoom-out"].on_click(null, cx);
+  assert.strictEqual(camera().k, 0.2);
+  draw(); handlers["al-zoom-reset"].on_click(null, cx);
+  near(camera().k, 1, "100%");
+  canvas().on_pinch({ delta: 0.5, local_position: { x: 0, y: 0 } }, cx);
+  near(camera().k, 1.5, "pellizco");
+});
+test("arrastrar el fondo desplaza la vista, no los agentes", () => {
+  const v = camera(), p = place("t1");
+  canvas().on_mouse_down(at(10, 10), cx); move(at(60, -30)); up(at(60, -30));
+  near(camera().x, v.x + 50, "x"); near(camera().y, v.y - 40, "y");
+  assert.deepStrictEqual(place("t1"), p);
+});
+test("arrastrar un agente sigue al puntero con cualquier zoom, sin bordes", () => {
+  zoom = 2; view.sel = "t2"; draw();
+  const before = screen("t1");
+  down("t1", at(100, 100)); move(at(4100, 100)); up(at(4100, 100));
+  near(screen("t1").x, before.x + 2000, "x"); near(screen("t1").y, before.y, "y");
+  assert.strictEqual(view.sel, "t2");
+  assert.strictEqual(view.config.links.length, 0);
+  assert.deepStrictEqual(JSON.parse(store.positions).t1, place("t1"));
+});
+test("suelta si el botón se liberó fuera de la ventana", () => {
+  down("t2", at(200, 200)); move(at(240, 220)); move({ position: { x: 300, y: 300 } });
+  assert.strictEqual(view.drag, null);
+});
+test("Ajustar vuelve a mostrar todo, incluso un agente muy alejado", () => {
+  zoom = 1; draw(); handlers["al-fit"].on_click(null, cx);
+  const p = screen("t1"), k = camera().k;
+  assert.ok(p.x - 88 * k >= -1e-6 && p.x + 88 * k <= 1000 + 1e-6);
+});
+test("recuerda posiciones, zoom y panel al reabrir; Reordenar restablece", () => {
+  draw(); handlers["al-zoom-in"].on_click(null, cx); draw(); handlers["al-panel"].on_click(null, cx);
+  const saved = { pos: place("t1"), cam: camera() };
+  view = new Mod(); view.init({}, cx); draw();
+  assert.deepStrictEqual(place("t1"), saved.pos);
+  assert.deepStrictEqual(camera(), saved.cam);
+  assert.strictEqual(view.hidden, true);
+  view.arrange(cx);
+  assert.deepStrictEqual(view.moved, {});
+  assert.strictEqual(view.view, null);
+});
+test("sin agentes o con muchos no falla", () => {
+  open = []; draw();
+  open = Array.from({ length: 20 }, (_, i) => `t${i}`); draw();
+  const pts = Object.values(view.at);
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++)
+    assert.ok(Math.abs(pts[i].x - pts[j].x) >= 176 || Math.abs(pts[i].y - pts[j].y) >= 56, "se superponen");
+});
+console.log(`${n} pruebas pasaron`);

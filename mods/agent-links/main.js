@@ -5,14 +5,16 @@ import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { agents, appHome, readTextFile, writeTextFile, theme, settings, props, closeOverlay } from "herdr";
 
-const W = 660, H = 540, NW = 176, NH = 56, HOUR = 3600e3;
-// Where nodes were dragged to, { <terminal>: { x, y } }, each a node's center. DRAG_MIN:
-// the pointer travel that turns a click into a drag.
-const POSITIONS = "positions", DRAG_MIN = 4;
-const inside = (x, y) => ({
-  x: Math.max(NW / 2 + 4, Math.min(W - NW / 2 - 4, x)),
-  y: Math.max(NH / 2 + 4, Math.min(H - NH / 2 - 4, y)),
-});
+const NW = 176, NH = 56, HOUR = 3600e3, SIDE = 320, GRID = 40;
+// Zoom limits, the most "fit" enlarges, and the pointer travel that turns a click into a drag.
+const ZOOM_MIN = 0.2, ZOOM_MAX = 2.5, FIT_MAX = 1.4, DRAG_MIN = 4;
+// localStorage keys. POSITIONS: where nodes were dragged to, { <terminal>: { x, y } }, each a
+// node's center on a plane without edges. VIEW: the zoom and pan someone chose, { k, x, y }
+// (null: fit everything). NO_PANEL: the side panel is hidden.
+const POSITIONS = "positions", VIEW = "view", NO_PANEL = "panel-hidden";
+const clampZoom = (k) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, k));
+const recall = (key, other) => { try { return JSON.parse(localStorage.getItem(key)) ?? other; } catch { return other; } };
+const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
 const STATUS = { working: "trabajando", blocked: "te espera", done: "terminado", idle: "libre" };
 
 const configFile = () => `${appHome()}/data/agent-links.json`;
@@ -28,7 +30,8 @@ export default class AgentLinks extends View {
   init(_props, cx) {
     this.config = empty(); this.raw = null; this.log = []; this.sel = null; this.note = ""; this.ready = false;
     this.saving = false; this.drag = null;
-    try { this.moved = JSON.parse(localStorage.getItem(POSITIONS)) ?? {}; } catch { this.moved = {}; }
+    this.moved = recall(POSITIONS, {}); this.view = recall(VIEW, null); this.hidden = recall(NO_PANEL, false);
+    this.size = { width: 660, height: 540 }; this.at = {};
     this.nameInput = InputState.new({ placeholder: "nombre corto, p. ej. backend" });
     this.roleInput = InputState.new({ placeholder: "p. ej. la API de autenticación" });
     this.nameInput.on("submit", (_e, cx) => this.saveDetails(cx));
@@ -101,6 +104,7 @@ export default class AgentLinks extends View {
     cx.notify();
   }
 
+  // A press on a node (to click or drag it) or, without an address, on the background.
   press(address, origin, e, cx) {
     cx.stop_propagation();
     this.drag = { address, origin, start: { x: e.position.x, y: e.position.y }, moving: false };
@@ -112,29 +116,76 @@ export default class AgentLinks extends View {
     // Released where no release was reported (outside the window): drop it here.
     if (e.pressed_button !== "left") return this.release(cx);
     const z = settings().zoom ?? 1, dx = (e.position.x - d.start.x) / z, dy = (e.position.y - d.start.y) / z;
-    if (!d.moving && Math.hypot(dx, dy) < DRAG_MIN) return;
-    d.moving = true;
-    this.moved[d.address] = inside(d.origin.x + dx, d.origin.y + dy);
+    if (!d.moving) {
+      if (Math.hypot(dx, dy) < DRAG_MIN) return;
+      // The view stays put while something is dragged, even if it was fitting everything.
+      d.moving = true; d.view = this.view = this.camera(this.at);
+    }
+    if (d.address) this.moved[d.address] = { x: d.origin.x + dx / d.view.k, y: d.origin.y + dy / d.view.k };
+    else this.view = { ...d.view, x: d.view.x + dx, y: d.view.y + dy };
     cx.notify();
   }
 
-  // The end of a press on a node: a drag keeps the new place, anything else was a click.
+  // The end of a press: a drag keeps the new place, anything else was a click.
   release(cx) {
     const d = this.drag;
     if (!d) return;
     this.drag = null;
-    if (!d.moving) return this.pick(d.address, cx);
-    this.store();
+    if (!d.moving) return d.address ? this.pick(d.address, cx) : this.select(null, cx);
+    if (d.address) keep(POSITIONS, this.moved);
+    keep(VIEW, this.view);
     cx.notify();
   }
 
-  store() {
-    try { localStorage.setItem(POSITIONS, JSON.stringify(this.moved)); } catch {}
+  // The zoom and pan in use: a point of the plane shows at point * k + (x, y).
+  camera(at) {
+    return this.view ?? this.fit(at);
+  }
+
+  // Everything centered in the canvas, with room for the hints above and the buttons below.
+  fit(at) {
+    const points = Object.values(at), { width, height } = this.size;
+    if (!points.length) return { k: 1, x: 0, y: 0 };
+    const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+    const left = Math.min(...xs) - NW / 2, right = Math.max(...xs) + NW / 2;
+    const top = Math.min(...ys) - NH / 2, bottom = Math.max(...ys) + NH / 2;
+    const k = Math.max(ZOOM_MIN, Math.min(FIT_MAX, (width - 60) / (right - left), (height - 120) / (bottom - top)));
+    return { k, x: width / 2 - ((left + right) / 2) * k, y: height / 2 - ((top + bottom) / 2) * k };
+  }
+
+  setView(view, cx) {
+    this.view = view;
+    keep(VIEW, view);
+    cx.notify();
+  }
+
+  // Zooms keeping what is under `point` (the canvas center without one) where it is.
+  zoom(factor, point, cx) {
+    const v = this.camera(this.at), p = point ?? { x: this.size.width / 2, y: this.size.height / 2 };
+    const k = clampZoom(v.k * factor), grow = k / v.k;
+    this.setView({ k, x: p.x - (p.x - v.x) * grow, y: p.y - (p.y - v.y) * grow }, cx);
+  }
+
+  // An event's pointer in canvas units.
+  pointer(e) {
+    const z = settings().zoom ?? 1, p = e.local_position;
+    return p ? { x: p.x / z, y: p.y / z } : null;
+  }
+
+  wheel(e, cx) {
+    cx.stop_propagation();
+    if (e.delta.y) this.zoom(Math.max(0.8, Math.min(1.25, Math.pow(1.002, e.delta.y))), this.pointer(e), cx);
   }
 
   arrange(cx) {
     this.moved = {}; this.drag = null;
-    this.store();
+    keep(POSITIONS, this.moved);
+    this.setView(null, cx);
+  }
+
+  togglePanel(cx) {
+    this.hidden = !this.hidden;
+    keep(NO_PANEL, this.hidden);
     cx.notify();
   }
 
@@ -170,19 +221,36 @@ export default class AgentLinks extends View {
   }
 
   positions(list) {
-    const out = {}, n = list.length;
+    // A circle that widens past eight agents.
+    const out = {}, n = list.length, spread = Math.max(1, n / 8);
     list.forEach((a, i) => {
       const angle = (n === 2 ? Math.PI : -Math.PI / 2) + (i * 2 * Math.PI) / n;
-      const own = this.moved[a.address];
-      out[a.address] = own ? inside(own.x, own.y)
-        : n === 1 ? { x: W / 2, y: H / 2 } : { x: W / 2 + 230 * Math.cos(angle), y: H / 2 + 215 * Math.sin(angle) };
+      out[a.address] = this.moved[a.address]
+        ?? (n === 1 ? { x: 330, y: 270 } : { x: 330 + 230 * spread * Math.cos(angle), y: 270 + 215 * spread * Math.sin(angle) });
     });
     return out;
   }
 
+  paint(path, color) {
+    return window.paint_path(path, color).absolute().top(0).left(0).size_full();
+  }
+
+  // Background lines that move and scale with the view.
+  grid(t, v) {
+    const z = settings().zoom ?? 1, { width, height } = this.size;
+    let step = GRID * v.k;
+    while (step < 24) step *= 2;
+    const first = (offset) => ((offset % step) + step) % step;
+    let lines = PathBuilder.stroke(z);
+    for (let x = first(v.x); x < width; x += step) lines = lines.move_to(x * z, 0).line_to(x * z, height * z);
+    for (let y = first(v.y); y < height; y += step) lines = lines.move_to(0, y * z).line_to(width * z, y * z);
+    return this.paint(lines.build(), `${String(t.border).slice(0, 7)}55`);
+  }
+
   // The lines between nodes; an arrowhead points at the agent that can be consulted.
-  edges(t, at) {
-    const z = settings().zoom ?? 1, out = [];
+  edges(t, at, v) {
+    const z = settings().zoom ?? 1, s = v.k * z, out = [];
+    const px = (x) => (x * v.k + v.x) * z, py = (y) => (y * v.k + v.y) * z;
     for (const link of this.config.links) {
       const a = at[link.a], b = at[link.b];
       if (!a || !b) continue;
@@ -192,15 +260,14 @@ export default class AgentLinks extends View {
       const from = { x: a.x + ux * edge, y: a.y + uy * edge }, to = { x: b.x - ux * edge, y: b.y - uy * edge };
       const mine = this.sel === link.a || this.sel === link.b;
       const color = this.config.paused ? t.dim : mine ? t.accent : t.muted;
-      let line = PathBuilder.stroke((mine ? 2.5 : 1.5) * z);
-      if (this.config.paused) line = line.dash_array([6 * z, 5 * z]);
-      const paint = (path) => window.paint_path(path, color).absolute().top(0).left(0).size_full();
-      out.push(paint(line.move_to(from.x * z, from.y * z).line_to(to.x * z, to.y * z).build()));
+      let line = PathBuilder.stroke(Math.max(1, (mine ? 2.5 : 1.5) * v.k) * z);
+      if (this.config.paused) line = line.dash_array([6 * s, 5 * s]);
+      out.push(this.paint(line.move_to(px(from.x), py(from.y)).line_to(px(to.x), py(to.y)).build(), color));
       const head = (p, sx, sy) => {
         const bx = p.x - sx * 11, by = p.y - sy * 11;
-        out.push(paint(PathBuilder.fill().add_polygon([
-          [p.x * z, p.y * z], [(bx - sy * 6) * z, (by + sx * 6) * z], [(bx + sy * 6) * z, (by - sx * 6) * z],
-        ], true).build()));
+        out.push(this.paint(PathBuilder.fill().add_polygon([
+          [px(p.x), py(p.y)], [px(bx - sy * 6), py(by + sx * 6)], [px(bx + sy * 6), py(by - sx * 6)],
+        ], true).build(), color));
       };
       if (link.dir !== "ba") head(to, ux, uy);
       if (link.dir !== "ab") head(from, -ux, -uy);
@@ -209,34 +276,51 @@ export default class AgentLinks extends View {
   }
 
   diagram(t, list, names) {
-    const at = this.positions(list);
+    const at = this.at = this.positions(list), v = this.camera(at), k = v.k;
     const hint = !list.length ? "No hay agentes de Claude Code abiertos"
       : list.length === 1 ? "Abre otro agente para poder enlazarlos"
       : !this.sel ? "Haz clic en un agente para empezar"
       : `Clic en otro agente para enlazarlo con ${names[this.sel]} · clic de nuevo para soltar`;
     // The dragged node is drawn last, over the others.
     const front = (a) => Number(this.drag?.address === a.address);
-    return div().id("al-canvas").relative().flex_none().w(W).h(H).rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+    return div().id("al-canvas").relative().flex_1().min_w(0).h_full().rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+      .on_size_change((size, cx) => {
+        const z = settings().zoom ?? 1;
+        this.size = { width: size.width / z, height: size.height / z };
+        cx.notify();
+      })
+      .on_scroll_wheel((e, cx) => this.wheel(e, cx))
+      .on_pinch((e, cx) => this.zoom(1 + e.delta, this.pointer(e), cx))
+      .on_mouse_down("left", (e, cx) => this.press(null, null, e, cx))
       .on_window_mouse_move((e, cx) => this.dragTo(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.release(cx))
-      .children(this.edges(t, at))
+      .child(this.grid(t, v))
+      .children(this.edges(t, at, v))
       .children([...list].sort((a, b) => front(a) - front(b)).map((a) => {
         const p = at[a.address], chosen = this.sel === a.address;
         const linked = this.sel && !chosen && this.linkOf(this.sel, a.address);
-        return v_flex().id(`al-node-${a.address}`).absolute().left(Math.round(p.x - NW / 2)).top(Math.round(p.y - NH / 2)).w(NW).h(NH)
-          .px(10).justify_center().gap(3).rounded(9).bg(t.popover).border_1()
+        return v_flex().id(`al-node-${a.address}`).absolute()
+          .left(Math.round((p.x - NW / 2) * k + v.x)).top(Math.round((p.y - NH / 2) * k + v.y)).w(NW * k).h(NH * k)
+          .px(10 * k).justify_center().gap(3 * k).rounded(9 * k).overflow_hidden().bg(t.popover).border_1()
           .border_color(chosen || linked ? t.accent : t.border).when(chosen, (el) => el.border_2().bg(t.selected))
           .cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (e, cx) => this.press(a.address, p, e, cx))
-          .child(h_flex().gap(7).items_center()
-            .child(div().size(8).flex_none().rounded(4).bg(t[a.status] ?? t.dim))
-            .child(div().flex_1().min_w(0).truncate().font_semibold().child(names[a.address])))
-          .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${a.space_name} · ${STATUS[a.status] ?? a.status}`));
+          .child(h_flex().gap(7 * k).items_center()
+            .child(div().size(8 * k).flex_none().rounded(4 * k).bg(t[a.status] ?? t.dim))
+            .child(div().flex_1().min_w(0).truncate().text_size(12.8 * k).font_semibold().child(names[a.address])))
+          .child(div().truncate().text_size(10.5 * k).text_color(t.dim).child(`${a.space_name} · ${STATUS[a.status] ?? a.status}`));
       }))
-      .child(div().absolute().left(10).top(8).text_size(11).text_color(t.dim).child(hint))
-      .child(div().absolute().left(10).top(H - 28).text_size(11).text_color(t.dim).child("Arrastra los agentes para ordenarlos"))
-      .when(list.some((a) => this.moved[a.address]), (el) => el.child(div().absolute().left(W - 106).top(H - 38)
-        .child(this.button(t, "al-arrange", "Reordenar", (cx) => this.arrange(cx)))));
+      .child(v_flex().absolute().left(10).top(8).right(10).gap(2).text_size(11).text_color(t.dim)
+        .child(div().truncate().child(hint))
+        .child(div().truncate().child("Rueda: zoom · arrastra el fondo para moverte · arrastra los agentes para ordenarlos")))
+      .child(h_flex().id("al-tools").absolute().right(8).bottom(8).gap(4).p(4).rounded(8).bg(t.popover).border_1().border_color(t.border)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(this.button(t, "al-zoom-out", "−", (cx) => this.zoom(1 / 1.2, null, cx)))
+        .child(this.button(t, "al-zoom-reset", `${Math.round(k * 100)}%`, (cx) => this.zoom(1 / this.camera(this.at).k, null, cx)))
+        .child(this.button(t, "al-zoom-in", "+", (cx) => this.zoom(1.2, null, cx)))
+        .child(this.button(t, "al-fit", "Ajustar", (cx) => this.setView(null, cx), !this.view))
+        .when(list.some((a) => this.moved[a.address]), (el) => el.child(this.button(t, "al-arrange", "Reordenar", (cx) => this.arrange(cx))))
+        .child(this.button(t, "al-panel", this.hidden ? "Mostrar panel" : "Ocultar panel", (cx) => this.togglePanel(cx))));
   }
 
   used(x, y) {
@@ -265,7 +349,7 @@ export default class AgentLinks extends View {
   }
 
   details(t, names) {
-    const box = v_flex().id("al-side").flex_1().min_w(0).h(H).gap(8).overflow_y_scrollbar();
+    const box = v_flex().id("al-side").w(SIDE).flex_none().h_full().gap(8).overflow_y_scrollbar();
     const me = this.sel;
     if (!me || !names[me]) {
       const recent = [...this.log].reverse().slice(0, 8);
@@ -308,6 +392,7 @@ export default class AgentLinks extends View {
         .child(this.button(t, "al-pause", c.paused ? "▶ Reanudar" : "Pausar comunicación",
           (cx) => this.save((n) => { n.paused = !n.paused; }, cx), c.paused))
         .child(this.button(t, "al-close", "Cerrar", () => closeOverlay(props()?.overlay))))
-      .child(h_flex().flex_none().gap(12).items_start().child(this.diagram(t, list, names)).child(this.details(t, names)));
+      .child(h_flex().flex_1().min_h(0).gap(12).child(this.diagram(t, list, names))
+        .when(!this.hidden, (el) => el.child(this.details(t, names))));
   }
 }

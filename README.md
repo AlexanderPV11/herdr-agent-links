@@ -13,6 +13,7 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 ## Qué hace
 
 - Muestra tus agentes abiertos en un diagrama. Clic en uno y luego en otro: quedan enlazados.
+- El diagrama es un **lienzo sin bordes, como en draw.io**: zoom con la rueda, fondo que se arrastra y ventana que ocupa casi toda la app.
 - **Arrastra los agentes** para ordenarlos; las posiciones se recuerdan y **Reordenar** las restablece.
 - Cada enlace puede ir en ambos sentidos o en uno solo (la flecha apunta al consultado).
 - A cada agente le pones un **nombre** y **de qué se encarga**.
@@ -26,7 +27,7 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 | `mods/agent-links/main.js` | La ventana con el diagrama |
 | `mods/agent-links/link.cjs` | El hook y los comandos `consultar`, `responder` y `ver` |
 | `test/test-links.js` | Pruebas del script, sin enviar nada: `node test/test-links.js` |
-| `test/test-drag.js` | Pruebas del arrastre con eventos simulados: `node test/test-drag.js` |
+| `test/test-canvas.js` | Pruebas del zoom, el desplazamiento y el arrastre con eventos simulados: `node test/test-canvas.js` |
 | `extras/links.svg` | Icono para un botón opcional |
 
 ## Requisitos
@@ -93,6 +94,20 @@ div()
 4. Habla con tus agentes como siempre, por ejemplo: *"consulta a auth qué devuelve el login"*.
 
 El aviso de enlaces le llega a cada agente al iniciar o reanudar su sesión, tras `/clear` o una compactación, y en tu siguiente mensaje si algo cambió.
+
+## El lienzo
+
+| Para | Haz esto |
+|---|---|
+| Acercar o alejar (20 % a 250 %) | Rueda del ratón o pellizco, centrado en el puntero; también los botones **−** y **+** |
+| Volver al 100 % | Clic en el porcentaje |
+| Moverte | Arrastra el fondo |
+| Ver todos los agentes | **Ajustar** |
+| Volver a la posición inicial | **Reordenar** (aparece cuando has movido algún agente) |
+| Dar más espacio al diagrama | **Ocultar panel** |
+| Soltar la selección | Clic en el fondo |
+
+Mientras no hagas zoom ni muevas la vista, el diagrama se ajusta solo al tamaño de la ventana. Posiciones, zoom y panel oculto se recuerdan. El tamaño de la ventana está en `mods/agent-links/mod.json`, como fracción de la app (`0.95` × `0.92`).
 
 ## Consumo y límites
 
