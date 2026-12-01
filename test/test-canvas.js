@@ -22,7 +22,9 @@ let open = ["t1", "t2", "t3"];
 const agents = () => open.map((a) => ({ address: a, app: "claude-code", space_name: a, status: "idle" }));
 const path = new Proxy({}, { get: () => () => path });
 const input = () => ({ on() {}, set_value() {}, value: () => "" });
+let tabs = [];
 const stubs = {
+  spaces: () => [{ tabs }],
   View: class {}, div: element, PathBuilder: { stroke: () => path, fill: () => path }, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: input }, agents, appHome: () => "/x", readTextFile: async () => null,
   writeTextFile: async () => null, theme: () => ({ border: "#112233" }), settings: () => ({ zoom }), props: () => ({}), closeOverlay: () => {},
@@ -52,7 +54,7 @@ test("al abrir, todos los agentes caben en el lienzo y se adapta al tamaño", ()
     const k = camera().k;
     for (const a of open) {
       const p = screen(a);
-      assert.ok(p.x - 88 * k >= 0 && p.x + 88 * k <= size.width && p.y - 28 * k >= 0 && p.y + 28 * k <= size.height, `${a} fuera`);
+      assert.ok(p.x - 115 * k >= 0 && p.x + 115 * k <= size.width && p.y - 36 * k >= 0 && p.y + 36 * k <= size.height, `${a} fuera`);
     }
   }
   assert.strictEqual(view.view, null);
@@ -112,7 +114,7 @@ test("suelta si el botón se liberó fuera de la ventana", () => {
 test("Ajustar vuelve a mostrar todo, incluso un agente muy alejado", () => {
   zoom = 1; draw(); handlers["al-fit"].on_click(null, cx);
   const p = screen("t1"), k = camera().k;
-  assert.ok(p.x - 88 * k >= -1e-6 && p.x + 88 * k <= 1000 + 1e-6);
+  assert.ok(p.x - 115 * k >= -1e-6 && p.x + 115 * k <= 1000 + 1e-6);
 });
 test("recuerda posiciones, zoom y panel al reabrir; Reordenar restablece", () => {
   draw(); handlers["al-zoom-in"].on_click(null, cx); draw(); handlers["al-panel"].on_click(null, cx);
@@ -127,9 +129,46 @@ test("recuerda posiciones, zoom y panel al reabrir; Reordenar restablece", () =>
 });
 test("sin agentes o con muchos no falla", () => {
   open = []; draw();
-  open = Array.from({ length: 20 }, (_, i) => `t${i}`); draw();
+  for (let count = 2; count <= 40; count++) {
+  open = Array.from({ length: count }, (_, i) => `t${i}`); draw();
   const pts = Object.values(view.at);
   for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++)
-    assert.ok(Math.abs(pts[i].x - pts[j].x) >= 176 || Math.abs(pts[i].y - pts[j].y) >= 56, "se superponen");
+    assert.ok(Math.abs(pts[i].x - pts[j].x) >= 230 || Math.abs(pts[i].y - pts[j].y) >= 72, "se superponen");
+  }
+});
+test("cada agente lleva el nombre puesto en Herdr, y distingue los repetidos", () => {
+  tabs = [{ id: "n", named: true }, { id: "u1", named: false }, { id: "u2", named: false }];
+  const agent = (address, tab, tab_name, space_name, pane_name = null) => ({ address, tab, tab_name, space_name, pane_name });
+  assert.deepStrictEqual(view.labels([
+    agent("t1", "u1", "1", "Mi Espacio"),
+    agent("t2", "n", "api", "Backend"),
+    agent("t3", "u1", "1", "Web", "portada"),
+    agent("t4", "u1", "1", "Doble"), agent("t5", "u2", "2", "Doble"),
+    agent("t6", "u2", "2", "Junto"), agent("t7", "u2", "2", "Junto"),
+  ]), {
+    t1: "Mi Espacio", t2: "api", t3: "portada", t4: "Doble · 1", t5: "Doble · 2",
+    t6: "Junto · 2 · t6", t7: "Junto · 2 · t7",
+  });
+  assert.strictEqual(view.label({}, "t9"), "t9");
+});
+test("cada recuadro: nombre dentro del espacio, sesión sin repetir y espacio", () => {
+  tabs = [{ id: "n", named: true }, { id: "u", named: false }];
+  const agent = (address, tab, title, pane_name = null) =>
+    ({ address, tab, title, pane_name, tab_name: tab === "n" ? "Interno" : "1", space_name: "Espacio", program: { name: "Claude Code" } });
+  const card = (name, session) => ({ name, session, space: "Espacio" });
+  assert.deepStrictEqual(view.cards([
+    agent("t1", "n", "✳ api-core"), agent("t2", "u", "Random"), agent("t3", "u", "Random", "portada"),
+    agent("t4", "u", "Claude Code"), agent("t5", "n", "Claude Code"), agent("t6", "n", "Interno"),
+  ]), {
+    t1: card("Interno", "api-core"), t2: card("Random", null), t3: card("portada", "Random"),
+    t4: card("Espacio", "sesión sin nombre"), t5: card("Interno", "sesión sin nombre"), t6: card("Interno", null),
+  });
+});
+test("el panel dibuja un agente con enlaces abiertos y cerrados, y las consultas recientes", () => {
+  open = ["t1", "t2"]; view.hidden = false;
+  view.config.links = [{ a: "t1", b: "t2", dir: "both" }, { a: "t1", b: "t9", dir: "ab" }];
+  view.log = [{ id: "c1", from: "t1", to: "t9", ts: Date.now(), answered: false }];
+  view.sel = "t1"; draw();
+  view.sel = null; draw();
 });
 console.log(`${n} pruebas pasaron`);

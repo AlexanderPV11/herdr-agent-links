@@ -16,7 +16,8 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 - El diagrama es un **lienzo sin bordes, como en draw.io**: zoom con la rueda, fondo que se arrastra y ventana que ocupa casi toda la app.
 - **Arrastra los agentes** para ordenarlos; las posiciones se recuerdan y **Reordenar** las restablece.
 - Cada enlace puede ir en ambos sentidos o en uno solo (la flecha apunta al consultado).
-- A cada agente le pones un **nombre** y **de qué se encarga**.
+- Cada recuadro muestra, en grande, el nombre que el agente tiene dentro de su espacio; debajo, su sesión de Claude y el nombre del espacio en Herdr.
+- A cada agente le pones un **nombre corto** (para consultarse) y **de qué se encarga**.
 - Cada agente se entera solo de sus enlaces mediante un hook de Claude Code.
 - Consultas con tope por hora, una sola respuesta por consulta y botón de pausa.
 
@@ -89,7 +90,7 @@ div()
 ## Uso
 
 1. Abre la ventana con `Alt+A`.
-2. Selecciona un agente, escribe su nombre y función, y pulsa **Guardar**.
+2. Selecciona un agente, escribe su nombre corto y función, y pulsa **Guardar**.
 3. Haz clic en otro agente para enlazarlos. Arrastrar solo los mueve.
 4. Habla con tus agentes como siempre, por ejemplo: *"consulta a auth qué devuelve el login"*.
 

@@ -3,9 +3,9 @@
 // (as a Claude Code hook and as a command), reads it.
 import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
-import { agents, appHome, readTextFile, writeTextFile, theme, settings, props, closeOverlay } from "herdr";
+import { agents, spaces, appHome, readTextFile, writeTextFile, theme, settings, props, closeOverlay } from "herdr";
 
-const NW = 176, NH = 56, HOUR = 3600e3, SIDE = 320, GRID = 40;
+const NW = 230, NH = 72, HOUR = 3600e3, SIDE = 320, GRID = 40;
 // Zoom limits, the most "fit" enlarges, and the pointer travel that turns a click into a drag.
 const ZOOM_MIN = 0.2, ZOOM_MAX = 2.5, FIT_MAX = 1.4, DRAG_MIN = 4;
 // localStorage keys. POSITIONS: where nodes were dragged to, { <terminal>: { x, y } }, each a
@@ -22,6 +22,14 @@ const logFile = () => `${appHome()}/data/agent-links-log.json`;
 const empty = () => ({ paused: false, limit: 5, agents: {}, links: [] });
 const slug = (text) => String(text ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
   .replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+
+const UNNAMED = "sesión sin nombre";
+
+// An agent's session name: the title it gives its terminal, minus the status glyph in front.
+function sessionName(a) {
+  const title = (a.title ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}]+/u, "").trim();
+  return title && title !== a.program?.name ? title : UNNAMED;
+}
 
 // Remote agents can't run the script, which lives on this computer.
 const local = () => agents().filter((a) => a.app === "claude-code" && !a.address.includes("/"));
@@ -73,7 +81,35 @@ export default class AgentLinks extends View {
     cx.notify();
   }
 
-  // Every open agent's name: the saved one, or one made from its space.
+  // Every open agent as the person knows it: the name given in Herdr (the pane's, else the
+  // tab's, else the space's). Two that would read the same also say their tab or space.
+  labels(list) {
+    const tabs = new Map(spaces().flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
+    const plain = list.map((a) => a.pane_name || (tabs.get(a.tab)?.named ? a.tab_name : a.space_name) || a.address);
+    const count = (all, text) => all.filter((other) => other === text).length;
+    const told = list.map((a, i) => count(plain, plain[i]) < 2 ? plain[i]
+      : `${plain[i]} · ${plain[i] === a.space_name ? a.tab_name : a.space_name}`);
+    return Object.fromEntries(list.map((a, i) => [a.address, count(told, told[i]) < 2 ? told[i] : `${told[i]} · ${a.address}`]));
+  }
+
+  // What a node says, per open agent. name: what it is called inside its space, as the Herdr
+  // panels show it (the pane's name, else the tab's, else its session's, else the space's).
+  // session: the session's name, null when `name` already says it. space: the space's name.
+  cards(list) {
+    const tabs = new Map(spaces().flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
+    return Object.fromEntries(list.map((a) => {
+      const session = sessionName(a), given = a.pane_name || (tabs.get(a.tab)?.named ? a.tab_name : "");
+      const name = given || (session === UNNAMED ? a.space_name : session);
+      return [a.address, { name, session: session === name ? null : session, space: a.space_name }];
+    }));
+  }
+
+  // An agent's label, or its saved short name when it isn't open.
+  label(labels, address) {
+    return labels[address] ?? this.config.agents[address]?.name ?? address;
+  }
+
+  // Every open agent's short name, the one agents use to consult each other: the saved one, or one made from its space.
   names(list, config = this.config) {
     const out = {}, used = new Set(Object.values(config.agents).map((a) => a.name));
     for (const a of list) {
@@ -221,8 +257,8 @@ export default class AgentLinks extends View {
   }
 
   positions(list) {
-    // A circle that widens past eight agents.
-    const out = {}, n = list.length, spread = Math.max(1, n / 8);
+    // A circle that widens past five agents.
+    const out = {}, n = list.length, spread = Math.max(1, n / 5.5);
     list.forEach((a, i) => {
       const angle = (n === 2 ? Math.PI : -Math.PI / 2) + (i * 2 * Math.PI) / n;
       out[a.address] = this.moved[a.address]
@@ -275,12 +311,12 @@ export default class AgentLinks extends View {
     return out;
   }
 
-  diagram(t, list, names) {
-    const at = this.at = this.positions(list), v = this.camera(at), k = v.k;
+  diagram(t, list, labels) {
+    const at = this.at = this.positions(list), v = this.camera(at), k = v.k, cards = this.cards(list);
     const hint = !list.length ? "No hay agentes de Claude Code abiertos"
       : list.length === 1 ? "Abre otro agente para poder enlazarlos"
       : !this.sel ? "Haz clic en un agente para empezar"
-      : `Clic en otro agente para enlazarlo con ${names[this.sel]} · clic de nuevo para soltar`;
+      : `Clic en otro agente para enlazarlo con ${this.label(labels, this.sel)} · clic de nuevo para soltar`;
     // The dragged node is drawn last, over the others.
     const front = (a) => Number(this.drag?.address === a.address);
     return div().id("al-canvas").relative().flex_1().min_w(0).h_full().rounded(8).border_1().border_color(t.border).bg(t.background).overflow_hidden()
@@ -297,18 +333,21 @@ export default class AgentLinks extends View {
       .child(this.grid(t, v))
       .children(this.edges(t, at, v))
       .children([...list].sort((a, b) => front(a) - front(b)).map((a) => {
-        const p = at[a.address], chosen = this.sel === a.address;
+        const p = at[a.address], card = cards[a.address], chosen = this.sel === a.address;
         const linked = this.sel && !chosen && this.linkOf(this.sel, a.address);
         return v_flex().id(`al-node-${a.address}`).absolute()
           .left(Math.round((p.x - NW / 2) * k + v.x)).top(Math.round((p.y - NH / 2) * k + v.y)).w(NW * k).h(NH * k)
-          .px(10 * k).justify_center().gap(3 * k).rounded(9 * k).overflow_hidden().bg(t.popover).border_1()
+          .px(10 * k).justify_center().gap(2 * k).rounded(9 * k).overflow_hidden().bg(t.popover).border_1()
           .border_color(chosen || linked ? t.accent : t.border).when(chosen, (el) => el.border_2().bg(t.selected))
           .cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (e, cx) => this.press(a.address, p, e, cx))
           .child(h_flex().gap(7 * k).items_center()
             .child(div().size(8 * k).flex_none().rounded(4 * k).bg(t[a.status] ?? t.dim))
-            .child(div().flex_1().min_w(0).truncate().text_size(12.8 * k).font_semibold().child(names[a.address])))
-          .child(div().truncate().text_size(10.5 * k).text_color(t.dim).child(`${a.space_name} · ${STATUS[a.status] ?? a.status}`));
+            .child(div().flex_1().min_w(0).truncate().text_size(12.8 * k).font_semibold().child(card.name)))
+          .when(Boolean(card.session), (el) => el.child(div().truncate().text_size(11 * k).text_color(t.muted).child(card.session)))
+          .child(h_flex().gap(7 * k).items_center()
+            .child(div().flex_1().min_w(0).truncate().text_size(10 * k).text_color(t.dim).child(card.space))
+            .child(div().flex_none().text_size(10 * k).text_color(t.dim).child(STATUS[a.status] ?? a.status)));
       }))
       .child(v_flex().absolute().left(10).top(8).right(10).gap(2).text_size(11).text_color(t.dim)
         .child(div().truncate().child(hint))
@@ -327,8 +366,8 @@ export default class AgentLinks extends View {
     return this.log.filter((i) => Date.now() - i.ts < HOUR && ((i.from === x && i.to === y) || (i.from === y && i.to === x))).length;
   }
 
-  linkRow(t, link, me, names) {
-    const other = link.a === me ? link.b : link.a, name = names[other] ?? this.config.agents[other]?.name ?? other;
+  linkRow(t, link, me, labels) {
+    const other = link.a === me ? link.b : link.a;
     const iAsk = link.dir === "both" || (link.a === me ? link.dir === "ab" : link.dir === "ba");
     const label = link.dir === "both" ? "⇄ se consultan" : iAsk ? "→ yo le consulto" : "← me consulta";
     // both → only this one asks → only the other asks → both.
@@ -336,9 +375,9 @@ export default class AgentLinks extends View {
     const next = link.dir === "both" ? mineOnly : link.dir === mineOnly ? theirsOnly : "both";
     return v_flex().flex_none().gap(5).p(8).rounded(7).border_1().border_color(t.border)
       .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(name))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.label(labels, other)))
         .child(div().flex_none().text_size(10.5).text_color(t.dim)
-          .child(names[other] ? `${this.used(me, other)}/${this.config.limit} esta hora` : "cerrado")))
+          .child(labels[other] ? `${this.used(me, other)}/${this.config.limit} esta hora` : "cerrado")))
       .child(h_flex().gap(6)
         .child(this.button(t, `al-dir-${other}`, label, (cx) => this.save((c) => {
           c.links.find((l) => l.a === link.a && l.b === link.b).dir = next;
@@ -348,37 +387,40 @@ export default class AgentLinks extends View {
         }, cx))));
   }
 
-  details(t, names) {
+  details(t, list, labels) {
     const box = v_flex().id("al-side").w(SIDE).flex_none().h_full().gap(8).overflow_y_scrollbar();
     const me = this.sel;
-    if (!me || !names[me]) {
+    if (!me || !labels[me]) {
       const recent = [...this.log].reverse().slice(0, 8);
-      const name = (a) => names[a] ?? this.config.agents[a]?.name ?? a;
       return box
         .child(div().flex_none().text_size(12).text_color(t.muted).child("Enlaza los agentes que pueden consultarse. Cada uno se entera solo en tu siguiente mensaje o al iniciar su sesión."))
         .child(div().flex_none().pt(6).font_semibold().child("Consultas recientes"))
         .when(!recent.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Todavía no hay ninguna.")))
         .children(recent.map((i) => h_flex().flex_none().gap(6).text_size(11.5)
-          .child(div().flex_1().min_w(0).truncate().child(`${name(i.from)} → ${name(i.to)}`))
+          .child(div().flex_1().min_w(0).truncate().child(`${this.label(labels, i.from)} → ${this.label(labels, i.to)}`))
           .child(div().flex_none().text_color(t.dim).child(`${Math.max(0, Math.round((Date.now() - i.ts) / 60000))} min`))
           .child(div().flex_none().text_color(i.answered ? t.done : t.dim).child(i.answered ? "respondida" : "pendiente"))));
     }
-    const mine = this.config.links.filter((l) => l.a === me || l.b === me);
+    const mine = this.config.links.filter((l) => l.a === me || l.b === me), card = this.cards(list)[me];
     const field = (label, state) => v_flex().flex_none().gap(4)
       .child(div().text_size(11).text_color(t.dim).child(label))
       .child(Input.new(state).h(32).px(9).rounded(7).border_1().border_color(t.border).bg(t.background).text_size(12.5).text_color(t.foreground));
     return box
-      .child(field("Nombre", this.nameInput))
+      .child(v_flex().flex_none().gap(2)
+        .child(div().truncate().text_size(14).font_bold().child(card.name))
+        .when(Boolean(card.session), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(card.session)))
+        .child(div().truncate().text_size(11).text_color(t.dim).child(card.space)))
+      .child(field("Nombre corto (para consultarse)", this.nameInput))
       .child(field("De qué se encarga", this.roleInput))
       .child(h_flex().flex_none().child(this.button(t, "al-save", "Guardar", (cx) => this.saveDetails(cx))))
       .child(div().flex_none().pt(6).font_semibold().child("Enlaces"))
       .when(!mine.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Sin enlaces. Haz clic en otro agente del diagrama.")))
-      .children(mine.map((l) => this.linkRow(t, l, me, names)));
+      .children(mine.map((l) => this.linkRow(t, l, me, labels)));
   }
 
   render(_cx) {
-    const t = theme(), list = local(), names = this.names(list), c = this.config;
-    const closed = c.links.filter((l) => !names[l.a] || !names[l.b]).length;
+    const t = theme(), list = local(), labels = this.labels(list), c = this.config;
+    const closed = c.links.filter((l) => !labels[l.a] || !labels[l.b]).length;
     const step = (by) => (cx) => this.save((n) => { n.limit = Math.max(1, Math.min(30, n.limit + by)); }, cx);
     return v_flex().id("agent-links").size_full().min_h(0).p(14).gap(10).bg(t.popover).text_color(t.foreground).text_size(12.8)
       .child(h_flex().flex_none().gap(8).items_center()
@@ -392,7 +434,7 @@ export default class AgentLinks extends View {
         .child(this.button(t, "al-pause", c.paused ? "▶ Reanudar" : "Pausar comunicación",
           (cx) => this.save((n) => { n.paused = !n.paused; }, cx), c.paused))
         .child(this.button(t, "al-close", "Cerrar", () => closeOverlay(props()?.overlay))))
-      .child(h_flex().flex_1().min_h(0).gap(12).child(this.diagram(t, list, names))
-        .when(!this.hidden, (el) => el.child(this.details(t, names))));
+      .child(h_flex().flex_1().min_h(0).gap(12).child(this.diagram(t, list, labels))
+        .when(!this.hidden, (el) => el.child(this.details(t, list, labels))));
   }
 }
