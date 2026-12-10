@@ -20,6 +20,8 @@ Mod para [Herdr](https://herdr.dev) que **enlaza agentes de Claude Code de forma
 - A cada agente le pones un **nombre corto** (para consultarse) y **de qué se encarga**.
 - Cada agente se entera solo de sus enlaces mediante un hook de Claude Code.
 - Consultas con tope por hora, una sola respuesta por consulta y botón de pausa.
+- **Historial de conversaciones**: qué preguntó cada uno y qué le respondieron, durante 24 horas.
+- **Flechas animadas** mientras hay una consulta en curso.
 
 ## Piezas
 
@@ -110,6 +112,12 @@ El aviso de enlaces le llega a cada agente al iniciar o reanudar su sesión, tra
 
 Mientras no hagas zoom ni muevas la vista, el diagrama se ajusta solo al tamaño de la ventana. Posiciones, zoom y panel oculto se recuerdan. El tamaño de la ventana está en `mods/agent-links/mod.json`, como fracción de la app (`0.95` × `0.92`).
 
+## Ver qué se dicen
+
+En el panel lateral, **Conversaciones** lista las últimas 20 consultas. Un clic en una muestra la pregunta y la respuesta. Con un agente seleccionado, solo salen las suyas.
+
+Mientras una consulta espera respuesta, la línea entre los dos agentes se ilumina con puntos que van del que preguntó al consultado. Cuando llega la respuesta, se ilumina unos segundos en el sentido contrario. Pasados 15 minutos sin respuesta, deja de mostrarse como en curso.
+
 ## Consumo y límites
 
 - Cada consulta despierta al otro agente y **gasta tokens de los dos**.
@@ -127,7 +135,7 @@ Una consulta llega al otro agente como texto escrito en su terminal. El mensaje 
 En `~/.config/herdr-app/data/`:
 
 - `agent-links.json`: nombres, funciones y enlaces.
-- `agent-links-log.json`: quién consultó a quién, cuándo y si hubo respuesta (sin el texto; se borra a las 24 horas).
+- `agent-links-log.json`: quién consultó a quién, cuándo, y **el texto de cada pregunta y respuesta**, para mostrar el historial. Cada consulta se borra pasadas 24 horas, al registrarse la siguiente. Puede contener información de tus proyectos: no compartas este archivo.
 - `agent-links-seen/`: qué aviso recibió ya cada agente.
 
 La función de cada agente queda ligada a su terminal.

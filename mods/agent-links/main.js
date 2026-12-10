@@ -6,6 +6,8 @@ import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { agents, spaces, appHome, readTextFile, writeTextFile, theme, settings, props, closeOverlay } from "herdr";
 
 const NW = 230, NH = 72, HOUR = 3600e3, SIDE = 320, GRID = 40;
+// An unanswered question counts as "in progress" for this long; an answer lights its arrow back for a few seconds.
+const PENDING = 15 * 60e3, REPLY_FLASH = 6e3, SHOWN = 20, SHOWN_TEXT = 700;
 // Zoom limits, the most "fit" enlarges, and the pointer travel that turns a click into a drag.
 const ZOOM_MIN = 0.2, ZOOM_MAX = 2.5, FIT_MAX = 1.4, DRAG_MIN = 4;
 // localStorage keys. POSITIONS: where nodes were dragged to, { <terminal>: { x, y } }, each a
@@ -37,7 +39,7 @@ const local = () => agents().filter((a) => a.app === "claude-code" && !a.address
 export default class AgentLinks extends View {
   init(_props, cx) {
     this.config = empty(); this.raw = null; this.log = []; this.sel = null; this.note = ""; this.ready = false;
-    this.saving = false; this.drag = null;
+    this.saving = false; this.drag = null; this.openQuery = null;
     this.moved = recall(POSITIONS, {}); this.view = recall(VIEW, null); this.hidden = recall(NO_PANEL, false);
     this.size = { width: 660, height: 540 }; this.at = {};
     this.nameInput = InputState.new({ placeholder: "nombre corto, p. ej. backend" });
@@ -45,7 +47,9 @@ export default class AgentLinks extends View {
     this.nameInput.on("submit", (_e, cx) => this.saveDetails(cx));
     this.roleInput.on("submit", (_e, cx) => this.saveDetails(cx));
     this.load(cx);
-    cx.timer.every(3000, (cx) => this.load(cx));
+    cx.timer.every(1500, (cx) => this.load(cx));
+    // Moves the dots on the arrows of questions in progress; idle when there are none.
+    cx.timer.every(100, (cx) => { if (this.flows().length) cx.notify(); });
   }
 
   load(cx) {
@@ -102,6 +106,17 @@ export default class AgentLinks extends View {
       const name = given || (session === UNNAMED ? a.space_name : session);
       return [a.address, { name, session: session === name ? null : session, space: a.space_name }];
     }));
+  }
+
+  // Questions that are moving: asked and unanswered (from the asker to the one asked), and answers
+  // that just arrived (back from the one that answered).
+  flows() {
+    const now = Date.now(), out = [];
+    for (const i of this.log) {
+      if (!i.answered && now - i.ts < PENDING) out.push({ from: i.from, to: i.to, reply: false });
+      else if (i.answered && i.answeredAt && now - i.answeredAt < REPLY_FLASH) out.push({ from: i.to, to: i.from, reply: true });
+    }
+    return out;
   }
 
   // An agent's label, or its saved short name when it isn't open.
@@ -286,7 +301,7 @@ export default class AgentLinks extends View {
   // The lines between nodes; an arrowhead points at the agent that can be consulted.
   edges(t, at, v) {
     const z = settings().zoom ?? 1, s = v.k * z, out = [];
-    const px = (x) => (x * v.k + v.x) * z, py = (y) => (y * v.k + v.y) * z;
+    const px = (x) => (x * v.k + v.x) * z, py = (y) => (y * v.k + v.y) * z, flows = this.flows();
     for (const link of this.config.links) {
       const a = at[link.a], b = at[link.b];
       if (!a || !b) continue;
@@ -307,14 +322,30 @@ export default class AgentLinks extends View {
       };
       if (link.dir !== "ba") head(to, ux, uy);
       if (link.dir !== "ab") head(from, -ux, -uy);
+      // A question in progress: the line glows and dots run from the asker to the one asked.
+      const flow = flows.find((f) => (f.from === link.a && f.to === link.b) || (f.from === link.b && f.to === link.a));
+      if (flow) {
+        const [p0, p1] = flow.from === link.a ? [from, to] : [to, from], glow = flow.reply ? t.done : t.accent;
+        out.push(this.paint(PathBuilder.stroke(Math.max(1.5, 3.5 * v.k) * z)
+          .move_to(px(p0.x), py(p0.y)).line_to(px(p1.x), py(p1.y)).build(), glow));
+        const phase = (Date.now() % 1600) / 1600;
+        for (let i = 0; i < 3; i++) {
+          const f = (phase + i / 3) % 1, x = p0.x + (p1.x - p0.x) * f, y = p0.y + (p1.y - p0.y) * f, r = 7;
+          out.push(this.paint(PathBuilder.fill().add_polygon([
+            [px(x), py(y - r)], [px(x + r), py(y)], [px(x), py(y + r)], [px(x - r), py(y)],
+          ], true).build(), t.foreground));
+        }
+      }
     }
     return out;
   }
 
   diagram(t, list, labels) {
     const at = this.at = this.positions(list), v = this.camera(at), k = v.k, cards = this.cards(list);
+    const going = this.flows().filter((f) => !f.reply).map((f) => `${this.label(labels, f.from)} → ${this.label(labels, f.to)}`);
     const hint = !list.length ? "No hay agentes de Claude Code abiertos"
       : list.length === 1 ? "Abre otro agente para poder enlazarlos"
+      : going.length && !this.sel ? `Consulta en curso: ${going.slice(0, 3).join(" · ")}${going.length > 3 ? ` y ${going.length - 3} más` : ""}`
       : !this.sel ? "Haz clic en un agente para empezar"
       : `Clic en otro agente para enlazarlo con ${this.label(labels, this.sel)} · clic de nuevo para soltar`;
     // The dragged node is drawn last, over the others.
@@ -366,6 +397,38 @@ export default class AgentLinks extends View {
     return this.log.filter((i) => Date.now() - i.ts < HOUR && ((i.from === x && i.to === y) || (i.from === y && i.to === x))).length;
   }
 
+  // How long ago, in a few words.
+  ago(ts) {
+    const min = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+    return min < 1 ? "ahora" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`;
+  }
+
+  // One line per question; a click opens what was asked and answered.
+  queryRows(t, items, labels) {
+    const said = (label, text, empty) => {
+      const body = String(text ?? "").trim();
+      return v_flex().flex_none().gap(2)
+        .child(div().text_size(10.5).text_color(t.dim).child(label))
+        .child(div().p(6).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(11.5)
+          .text_color(body ? t.foreground : t.dim)
+          .child(body ? (body.length > SHOWN_TEXT ? `${body.slice(0, SHOWN_TEXT)}…` : body) : empty));
+    };
+    return items.slice(-SHOWN).reverse().map((i) => {
+      const open = this.openQuery === i.id, waiting = !i.answered && Date.now() - i.ts < PENDING;
+      return v_flex().flex_none().gap(4)
+        .child(h_flex().id(`al-q-${i.id}`).gap(6).py(2).rounded(4).text_size(11.5).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.openQuery = open ? null : i.id; cx.notify(); })
+          .child(div().flex_none().w(10).text_color(t.dim).child(open ? "▾" : "▸"))
+          .child(div().flex_1().min_w(0).truncate().child(`${this.label(labels, i.from)} → ${this.label(labels, i.to)}`))
+          .child(div().flex_none().text_color(t.dim).child(this.ago(i.ts)))
+          .child(div().flex_none().text_color(i.answered ? t.done : waiting ? t.accent : t.dim)
+            .child(i.answered ? "respondida" : waiting ? "esperando" : "sin respuesta")))
+        .when(open, (el) => el.child(v_flex().gap(6).pl(14)
+          .child(said("Pregunta", i.question, "(no se guardó el texto: es anterior a esta versión)"))
+          .child(said("Respuesta", i.answer, i.answered ? "(no se guardó el texto)" : "Todavía sin respuesta"))));
+    });
+  }
+
   linkRow(t, link, me, labels) {
     const other = link.a === me ? link.b : link.a;
     const iAsk = link.dir === "both" || (link.a === me ? link.dir === "ab" : link.dir === "ba");
@@ -391,17 +454,15 @@ export default class AgentLinks extends View {
     const box = v_flex().id("al-side").w(SIDE).flex_none().h_full().gap(8).overflow_y_scrollbar();
     const me = this.sel;
     if (!me || !labels[me]) {
-      const recent = [...this.log].reverse().slice(0, 8);
       return box
         .child(div().flex_none().text_size(12).text_color(t.muted).child("Enlaza los agentes que pueden consultarse. Cada uno se entera solo en tu siguiente mensaje o al iniciar su sesión."))
-        .child(div().flex_none().pt(6).font_semibold().child("Consultas recientes"))
-        .when(!recent.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Todavía no hay ninguna.")))
-        .children(recent.map((i) => h_flex().flex_none().gap(6).text_size(11.5)
-          .child(div().flex_1().min_w(0).truncate().child(`${this.label(labels, i.from)} → ${this.label(labels, i.to)}`))
-          .child(div().flex_none().text_color(t.dim).child(`${Math.max(0, Math.round((Date.now() - i.ts) / 60000))} min`))
-          .child(div().flex_none().text_color(i.answered ? t.done : t.dim).child(i.answered ? "respondida" : "pendiente"))));
+        .child(div().flex_none().pt(6).font_semibold().child("Conversaciones"))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Clic en una para ver qué se preguntaron. Se guardan 24 horas."))
+        .when(!this.log.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Todavía no hay ninguna.")))
+        .children(this.queryRows(t, this.log, labels));
     }
     const mine = this.config.links.filter((l) => l.a === me || l.b === me), card = this.cards(list)[me];
+    const talks = this.log.filter((i) => i.from === me || i.to === me);
     const field = (label, state) => v_flex().flex_none().gap(4)
       .child(div().text_size(11).text_color(t.dim).child(label))
       .child(Input.new(state).h(32).px(9).rounded(7).border_1().border_color(t.border).bg(t.background).text_size(12.5).text_color(t.foreground));
@@ -415,7 +476,10 @@ export default class AgentLinks extends View {
       .child(h_flex().flex_none().child(this.button(t, "al-save", "Guardar", (cx) => this.saveDetails(cx))))
       .child(div().flex_none().pt(6).font_semibold().child("Enlaces"))
       .when(!mine.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Sin enlaces. Haz clic en otro agente del diagrama.")))
-      .children(mine.map((l) => this.linkRow(t, l, me, labels)));
+      .children(mine.map((l) => this.linkRow(t, l, me, labels)))
+      .child(div().flex_none().pt(6).font_semibold().child("Conversaciones"))
+      .when(!talks.length, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Sin consultas con este agente.")))
+      .children(this.queryRows(t, talks, labels));
   }
 
   render(_cx) {

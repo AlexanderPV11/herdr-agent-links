@@ -17,7 +17,7 @@ function element() {
 }
 const store = {};
 const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
-let zoom = 1;
+let zoom = 1, paints = 0;
 let open = ["t1", "t2", "t3"];
 const agents = () => open.map((a) => ({ address: a, app: "claude-code", space_name: a, status: "idle" }));
 const path = new Proxy({}, { get: () => () => path });
@@ -28,7 +28,7 @@ const stubs = {
   View: class {}, div: element, PathBuilder: { stroke: () => path, fill: () => path }, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: input }, agents, appHome: () => "/x", readTextFile: async () => null,
   writeTextFile: async () => null, theme: () => ({ border: "#112233" }), settings: () => ({ zoom }), props: () => ({}), closeOverlay: () => {},
-  localStorage, window: { paint_path: element },
+  localStorage, window: { paint_path: (...a) => { paints++; return element(); } },
 };
 const Mod = new Function(...Object.keys(stubs), src)(...Object.values(stubs));
 const cx = { notify() {}, stop_propagation() {}, spawn() {}, timer: { every() {} } };
@@ -170,5 +170,41 @@ test("el panel dibuja un agente con enlaces abiertos y cerrados, y las consultas
   view.log = [{ id: "c1", from: "t1", to: "t9", ts: Date.now(), answered: false }];
   view.sel = "t1"; draw();
   view.sel = null; draw();
+});
+test("una consulta en curso viaja del que pregunta al consultado, y la respuesta vuelve", () => {
+  const now = Date.now(), item = (over) => ({ id: "c1", from: "t1", to: "t2", ts: now - 1000, answered: false, ...over });
+  const flows = (items) => { view.log = items; return view.flows(); };
+  assert.deepStrictEqual(flows([item({})]), [{ from: "t1", to: "t2", reply: false }]);
+  assert.deepStrictEqual(flows([item({ answered: true, answeredAt: now - 1000 })]), [{ from: "t2", to: "t1", reply: true }]);
+  assert.deepStrictEqual(flows([item({ answered: true, answeredAt: now - 60000 })]), []);
+  assert.deepStrictEqual(flows([item({ answered: true })]), []);
+  assert.deepStrictEqual(flows([item({ ts: now - 16 * 60000 })]), []);
+  assert.deepStrictEqual(flows([]), []);
+});
+test("el enlace con una consulta en curso se ilumina con puntos que avanzan", () => {
+  open = ["t1", "t2"]; view.hidden = false; view.sel = null;
+  view.config.links = [{ a: "t1", b: "t2", dir: "both" }];
+  const strokes = (items) => { view.log = items; paints = 0; draw(); return paints; };
+  const calm = strokes([]);
+  const busy = strokes([{ id: "c1", from: "t1", to: "t2", ts: Date.now(), answered: false }]);
+  assert.strictEqual(busy - calm, 4, "una línea brillante y tres puntos");
+  assert.strictEqual(strokes([{ id: "c1", from: "t2", to: "t1", ts: Date.now() - 5000, answered: true, answeredAt: Date.now() - 100 }]) - calm, 4);
+});
+test("las conversaciones se abren con un clic, en el panel general y en el de un agente", () => {
+  const items = [
+    { id: "c1", from: "t1", to: "t2", ts: Date.now() - 600000, answered: true, answeredAt: Date.now() - 500000, question: "¿qué devuelve el login?", answer: "un token" },
+    { id: "c2", from: "t2", to: "t1", ts: Date.now() - 4000000, answered: false },
+    { id: "c3", from: "t9", to: "t8", ts: Date.now(), answered: false, question: "x".repeat(2000) },
+  ];
+  view.log = items; view.sel = null; view.openQuery = null; draw();
+  assert.ok(handlers["al-q-c1"] && handlers["al-q-c2"] && handlers["al-q-c3"]);
+  handlers["al-q-c1"].on_click(null, cx); assert.strictEqual(view.openQuery, "c1"); draw();
+  handlers["al-q-c2"].on_click(null, cx); assert.strictEqual(view.openQuery, "c2"); draw();
+  handlers["al-q-c2"].on_click(null, cx); assert.strictEqual(view.openQuery, null);
+  view.sel = "t1"; draw();
+  for (const id of ["c1", "c2", "c3"]) handlers[`al-q-${id}`].on_click(null, cx), draw();
+  assert.strictEqual(view.ago(Date.now() - 30000), "ahora");
+  assert.strictEqual(view.ago(Date.now() - 5 * 60000), "5 min");
+  assert.strictEqual(view.ago(Date.now() - 125 * 60000), "2 h");
 });
 console.log(`${n} pruebas pasaron`);

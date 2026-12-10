@@ -61,6 +61,13 @@ test("se responde una sola vez y solo por el consultado", () => {
   assert.match(sent[1][3], /desde stdin/);
   refuses(() => cmd("t2", "responder", "c1", "otra"), /ya fue respondida/);
 });
+test("el registro guarda la pregunta y la respuesta para mostrarlas", () => {
+  const first = JSON.parse(fs.readFileSync(path.join(home, "data", "agent-links-log.json"), "utf8")).items[0];
+  assert.strictEqual(first.id, "c1");
+  assert.strictEqual(first.question, "que devuelve[201~ el login?");
+  assert.strictEqual(first.answer, "desde stdin");
+  assert.ok(first.answeredAt >= first.ts);
+});
 test("nunca escribe en una shell, en un permiso pendiente o en una terminal cerrada", () => {
   const before = sent.length, good = target;
   for (const [bad, why] of [
